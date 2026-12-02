@@ -19,6 +19,7 @@ The design, decisions and plan are in [docs/DESIGN.md](docs/DESIGN.md).
 | Single-use, expiring requests; wait for an answer with a timeout. In memory, or kept across restarts with `Requests.persistent(conn)` | `actions` |
 | Title and message templates per event, with variables and reset | `templates` |
 | A record of every send and tap, kept for a number of days. `create=False` leaves the table to the bridge's own migration (apply `SCHEMA`) | `ledger` |
+| Optional: route a send by priority (P0–P4), presence and Do Not Disturb, and escalate an unanswered ask to the rooms' speakers | `routing` |
 | All of the above behind one object | `Notifier` |
 
 ## The button contract
@@ -118,6 +119,70 @@ answer = await n.wait(req, timeout_s=1800) if req else None
 
 `wait` returns an answer already given at once, and times out at once (recorded as
 "no reply") when the request expired while the bridge was down.
+
+### Presence- and Do-Not-Disturb-aware routing
+
+Off until the bridge configures it. A `Notifier` without `routing=`, or a send without a
+`priority`, goes to exactly the targets given, as before.
+
+The bridge supplies the pairings, from Home Assistant entities the user picks:
+
+```python
+from franklinwh_ha_notify import (NO, P1, P2, YES, Button, Escalation, Ledger, Notifier,
+                                  Pairings, Phone, Room, Router, Target)
+
+alice = Target("home", "mobile_app_alice_iphone", "Alice")
+bob = Target("home", "mobile_app_bob_pixel", "Bob")
+kitchen = Target("home", "alexa_media_kitchen", "Kitchen speaker")
+lounge = Target("home", "mobile_app_lounge_tablet", "Lounge tablet")
+
+pairings = Pairings(
+    people=("person.alice", "person.bob"),                    # who's home
+    phones=(
+        Phone(alice, dnd="binary_sensor.alice_iphone_focus", person="person.alice"),      # iOS
+        Phone(bob, dnd="sensor.bob_pixel_do_not_disturb_sensor", person="person.bob"),    # Android
+    ),
+    rooms=(
+        Room("Kitchen", sensors=("binary_sensor.kitchen_mmwave",), targets=(kitchen,)),
+        Room("Lounge", sensors=("binary_sensor.lounge_motion", "binary_sensor.lounge_occupancy"),
+             targets=(lounge,)),
+    ),
+)
+n = Notifier({"home": ha}, Ledger(db), templates, routing=Router(pairings))
+n.routing.pairings = new_pairings          # after the user changes them; the next send uses them
+
+await n.notify("grid_down", targets, gateway="Home", priority=P1)
+
+# Escalation, opt in per ask: phone; no answer in 5 minutes -> occupied rooms;
+# another 5 minutes -> every room. Stops when anyone answers, or the request expires.
+req = await n.ask("ok_to_charge", targets, [Button(YES, "Yes"), Button(NO, "No")],
+                  ttl_s=1800, gateway="Home", priority=P2, escalate=Escalation(after_s=300))
+if req is None:
+    ...                                      # routing or delivery left nobody to ask
+```
+
+| Priority | Phone | Speakers / tablets |
+|---|---|---|
+| P0–P1 (critical) | always, even through DND/Focus | announce in occupied rooms; every room if unacknowledged (escalation step 2) |
+| P2 | skipped if DND/Focus on | announce only in an occupied room, only if someone is home |
+| P3–P4 | skipped if DND/Focus on, or the phone's owner is away | never announced |
+
+- Routing filters the targets you pass; a target in no pairing is sent as before. Room
+  targets are announced only if you pass them, or by escalation, which adds the paired
+  rooms. So a bridge that leaves speakers out of an ask still gets them on escalation.
+- States are read from each pairing's own HA instance (`GET /api/states/<entity>`) at
+  the send and again at each escalation step. `people` are read from
+  `Pairings.instance_id`, or the first paired target's instance.
+- An unknown, unavailable or unreadable state never suppresses P0–P1: phones are sent and
+  a room with unknown occupancy is announced. Below that, unknown DND or presence doesn't
+  skip a phone; a room is announced at P2 only when it is known to be occupied and
+  someone is known to be home (or no people are paired).
+- Android's DND sensor counts as on in any mode but `off` (`priority_only`,
+  `total_silence`, `alarms_only`). A `person` in any zone other than `home` is away.
+- Every decision is a `ROUTED` row in the ledger: per target, sent or skipped, and why;
+  escalation adds a row per step, and one when it stops (acknowledged or expired).
+- Escalation runs on the notifier's event loop; `close()` stops it, and it does not
+  survive a restart.
 
 ## Development
 

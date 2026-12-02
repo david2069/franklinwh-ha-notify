@@ -24,6 +24,9 @@ class FakeHA:
         self.auth_ok = True
         self.subscribe_ok = True                    # False: subscribe_events fails
         self.port = None
+        self.states: dict[str, str] = {}            # entity_id -> state, for GET /api/states/<id>
+        self.states_fail = False                    # True: state reads answer 500
+        self.state_reads: list[str] = []
 
     def transport(self) -> httpx.MockTransport:
         def handle(req: httpx.Request) -> httpx.Response:
@@ -31,6 +34,14 @@ class FakeHA:
                 return httpx.Response(401)
             if req.url.path == "/api/services":
                 return httpx.Response(200, json=[{"domain": "notify", "services": self.services}])
+            if req.url.path.startswith("/api/states/"):
+                self.state_reads.append(req.url.path)
+                if self.states_fail:
+                    return httpx.Response(500)
+                eid = req.url.path.rsplit("/", 1)[1]
+                if eid not in self.states:
+                    return httpx.Response(404, json={"message": "Entity not found."})
+                return httpx.Response(200, json={"entity_id": eid, "state": self.states[eid]})
             if req.url.path.startswith("/api/services/notify/"):
                 svc = req.url.path.rsplit("/", 1)[1]
                 if svc in self.fail:

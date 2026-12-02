@@ -3,7 +3,8 @@ SQLite database. Kept for a number of days rather than a number of rows, so a bu
 can't push out last week.
 
 Directions: SENT, ERROR (nothing delivered), SKIPPED (switched off, no targets),
-RECEIVED (a tap; ``status`` says how it resolved).
+RECEIVED (a tap; ``status`` says how it resolved), ROUTED (a routing decision:
+``detail`` lists each target, sent or skipped, with the reason; see ``routing``).
 
 The bridge owns its schema. ``create=False`` leaves the table to the bridge's own
 migration, which applies :data:`SCHEMA` (version :data:`SCHEMA_VERSION`; it also holds
