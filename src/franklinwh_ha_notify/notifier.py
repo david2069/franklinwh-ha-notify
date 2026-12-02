@@ -4,19 +4,27 @@ A bridge supplies its HA instances, a ledger on its own database, its event temp
 a master switch, and a handler per event that acts on an accepted answer. Everything
 FranklinWH-specific (what Release does, which gateway, the gates) lives in those
 handlers, in the bridge.
+
+With a :class:`~.routing.Router` (``routing=``), a send given a ``priority`` (P0-P4) is
+routed by presence and Do Not Disturb, and an ask may escalate to the paired rooms. Without
+either, sends go to exactly the targets given.
 """
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Awaitable, Callable
 
 from .actions import Answer, Button, Outcome, Request, Requests
 from .ha import HAInstance
 from .ledger import Ledger
 from .listener import Listener, Tap
+from .routing import Escalation, Router, escalation_step, escalation_steps, read_states, route
 from .send import SendResult, send
 from .targets import Target
 from .templates import Templates
+
+log = logging.getLogger(__name__)
 
 Handler = Callable[[Request, Answer], Awaitable[str | None]]
 
@@ -24,12 +32,14 @@ Handler = Callable[[Request, Answer], Awaitable[str | None]]
 class Notifier:
     def __init__(self, instances: dict[str, HAInstance], ledger: Ledger,
                  templates: Templates, enabled: Callable[[], bool] = lambda: True,
-                 requests: Requests | None = None):
+                 requests: Requests | None = None, routing: Router | None = None):
         self.instances = instances
         self.ledger = ledger
         self.templates = templates
         self.enabled = enabled
         self.requests = requests or Requests()
+        self.routing = routing
+        self._escalations: set[asyncio.Task] = set()
         self._handlers: dict[str, Handler] = {}
         self._listeners: dict[str, tuple[Listener, asyncio.Task]] = {}
         self._listening = False
@@ -40,15 +50,27 @@ class Notifier:
         self._handlers[event] = handler
 
     async def notify(self, event: str, targets: list[Target], *, gateway: str | None = None,
-                     **values) -> SendResult:
-        return await self._send(event, targets, gateway, None, values)
+                     priority: int | None = None, **values) -> SendResult:
+        """Send without buttons. With a ``priority`` and a router, only to the targets the
+        routing keeps (recorded as a ROUTED row)."""
+        targets = await self._route(event, targets, gateway, priority)
+        return await self._send(event, targets, gateway, None, values,
+                                empty="every target skipped by routing" if priority is not None
+                                and self.routing else "no targets")
 
     async def ask(self, event: str, targets: list[Target], buttons: list[Button], *,
                   ttl_s: float, gateway: str | None = None, meta: dict | None = None,
+                  priority: int | None = None, escalate: Escalation | None = None,
                   **values) -> Request | None:
         """Send with buttons. None when nothing went out (switched off, no phone
         delivered), so the caller can apply its no-reply rule at once. A request no phone
-        received is discarded, so :meth:`pending` doesn't list it."""
+        received is discarded, so :meth:`pending` doesn't list it.
+
+        With a ``priority`` and a router, the targets are routed first. ``escalate``
+        (needs both) then announces in the paired rooms while nobody answers."""
+        if escalate is not None and (self.routing is None or priority is None):
+            raise ValueError("escalate needs a Notifier with routing= and a priority")
+        targets = await self._route(event, targets, gateway, priority)
         if not any(t.buttons for t in targets):
             await self.ledger.arecord("SKIPPED", event, gateway=gateway, status="no target can show buttons")
             return None
@@ -57,11 +79,20 @@ class Notifier:
         if not res.delivered:
             await self.requests.adiscard(req.id)
             return None
+        if escalate is not None:
+            task = asyncio.create_task(
+                self._escalate(event, req, priority, escalate, {t.key for t in targets}, values),
+                name=f"ha-escalate-{req.id}")
+            self._escalations.add(task)
+            task.add_done_callback(self._escalated)
         return req
 
     async def ask_and_wait(self, event: str, targets: list[Target], buttons: list[Button], *,
-                           timeout_s: float, gateway: str | None = None, **values) -> Answer:
-        req = await self.ask(event, targets, buttons, ttl_s=timeout_s, gateway=gateway, **values)
+                           timeout_s: float, gateway: str | None = None,
+                           priority: int | None = None, escalate: Escalation | None = None,
+                           **values) -> Answer:
+        req = await self.ask(event, targets, buttons, ttl_s=timeout_s, gateway=gateway,
+                             priority=priority, escalate=escalate, **values)
         if req is None:
             return Answer(None, timed_out=True)
         return await self.wait(req, timeout_s)
@@ -87,7 +118,61 @@ class Notifier:
                                       request_id=req.id, status="no reply")
         return ans
 
-    async def _send(self, event, targets, gateway, req: Request | None, values) -> SendResult:
+    def _escalated(self, task: asyncio.Task) -> None:
+        self._escalations.discard(task)
+        if not task.cancelled() and task.exception() is not None:
+            log.error("escalation failed", exc_info=task.exception())
+
+    async def _route(self, event: str, targets: list[Target], gateway: str | None,
+                     priority: int | None) -> list[Target]:
+        """The targets a send at ``priority`` goes to, recording why. Unchanged without a
+        priority or a router."""
+        if priority is None or self.routing is None:
+            return targets
+        pairings = self.routing.pairings
+        states = await read_states(self.instances, pairings)
+        r = route(priority, targets, pairings, states)
+        await self.ledger.arecord("ROUTED", event, gateway=gateway, status=r.summary,
+                                  detail=[d.__dict__ for d in r.decisions])
+        return r.targets
+
+    async def _escalate(self, event: str, req: Request, priority: int, esc: Escalation,
+                        sent: set[str], values: dict) -> None:
+        """Phone, then occupied rooms, then every room, ``esc.after_s`` apart; stops on an
+        answer or expiry. Occupancy is read again at each step."""
+        def stop() -> str | None:
+            cur = self.requests.get(req.id) or req
+            if cur.answer is not None:
+                return "acknowledged"
+            if self.requests._clock() >= cur.expires_at:
+                return "expired"
+            return None
+
+        steps = escalation_steps(priority)
+        if not steps:
+            await self.ledger.arecord("ROUTED", event, gateway=req.gateway, request_id=req.id,
+                                      status=f"P{priority}: no escalation (never announced)")
+            return
+        for step in range(1, steps + 1):
+            await self.routing.sleep(esc.after_s)
+            why = stop()
+            if why:
+                await self.ledger.arecord("ROUTED", event, gateway=req.gateway,
+                                          request_id=req.id,
+                                          status=f"escalation stopped before step {step}: {why}")
+                return
+            pairings = self.routing.pairings
+            states = await read_states(self.instances, pairings)
+            r = escalation_step(step, priority, pairings, states, sent)
+            await self.ledger.arecord("ROUTED", event, gateway=req.gateway, request_id=req.id,
+                                      status=f"escalation step {step}: {r.summary}",
+                                      detail=[d.__dict__ for d in r.decisions])
+            if r.targets:
+                await self._send(event, r.targets, req.gateway, req, values)
+                sent |= {t.key for t in r.targets}
+
+    async def _send(self, event, targets, gateway, req: Request | None, values,
+                    empty: str = "no targets") -> SendResult:
         title, message = self.templates.render(event, gateway=gateway or "", **values)
         if not self.enabled():
             await self.ledger.arecord("SKIPPED", event, gateway=gateway, title=title, message=message,
@@ -95,7 +180,7 @@ class Notifier:
             return SendResult()
         if not targets:
             await self.ledger.arecord("SKIPPED", event, gateway=gateway, title=title, message=message,
-                                      status="no targets")
+                                      status=empty)
             return SendResult()
         res = await send(self.instances, targets, title, message,
                          list(req.buttons) if req else None, req.id if req else None)
@@ -186,6 +271,9 @@ class Notifier:
     async def close(self) -> None:
         async with self._lock:      # so an add_instance in progress can't start a listener after
             self._listening = False
+            for task in list(self._escalations):
+                task.cancel()
+            await asyncio.gather(*self._escalations, return_exceptions=True)
             for _, task in self._listeners.values():
                 task.cancel()
             await asyncio.gather(*(t for _, t in self._listeners.values()), return_exceptions=True)

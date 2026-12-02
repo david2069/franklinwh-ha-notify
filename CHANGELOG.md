@@ -2,6 +2,30 @@
 
 ## [Unreleased]
 
+## [0.2.0] — 2026-12-02
+
+### Added
+- **Presence- and Do-Not-Disturb-aware routing, with gradual escalation (#13).** Off until
+  configured: `Notifier(..., routing=Router(pairings))` and a `priority` (`P0`–`P4`) on
+  `notify`, `ask` and `ask_and_wait`. The bridge supplies the `Pairings`: `person.*`
+  entities for who's home; each phone's target with its Companion DND sensor (iOS
+  `binary_sensor.<phone>_focus`, Android `sensor.<phone>_do_not_disturb_sensor`) and its
+  owner's `person.*`; each room's occupancy, motion or mmWave sensors with its speaker or
+  tablet targets. P0–P1 reach phones through DND and are announced in occupied rooms; P2
+  skips phones on DND and is announced only in an occupied room with someone home; P3–P4
+  skip phones on DND or away and are never announced. A target in no pairing is sent as
+  before.
+- **Escalation, opt in per ask:** `ask(..., escalate=Escalation(after_s=300))`: phone, then
+  (no answer) the occupied rooms, then every room (P0–P1). It stops on any answer, on
+  expiry, or on `close()`, and reads the sensors again at each step.
+- Unknown or unavailable states never suppress P0–P1.
+- Every routing decision is a `ROUTED` ledger row: per target, sent or skipped, and why.
+- `route()` (pure) and `read_states()` (HA REST, `GET /api/states/<entity>`) for a
+  bridge's settings page or tests.
+
+### Docs
+- README: configuring the pairings, with an example. DESIGN.md: the decision.
+
 ## [0.1.4] — 2026-11-07
 
 Fixes from a peer review.

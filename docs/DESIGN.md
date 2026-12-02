@@ -76,6 +76,7 @@ Both bridges use the same UI stack (Jinja, Alpine.js 3.14, Tailwind 3.4), so a s
 | Response wait, timeout | Storage (the ledger lives in the bridge's own SQLite) |
 | Templates and variable rendering | |
 | Ledger schema and writer | |
+| Routing by priority, presence and DND; escalation (0.2.0, #13) | The pairings (people, phones with DND sensors, rooms with sensors and speakers), and the settings UI for them |
 
 No FranklinWH device code lives in the package.
 
@@ -124,6 +125,43 @@ sequenceDiagram
   version 2): a tap inside the TTL after a restart resolves to the original request, and one after expiry is
   still recorded as expired. `Notifier.pending()` lists what is still open or answered but not yet collected,
   and `Notifier.wait(request, timeout_s)` waits again for the time left (0.1.2, #6).
+
+## Presence- and Do-Not-Disturb-aware routing, with gradual escalation
+
+**Decision (owner, 2026-12-02; [#13](https://github.com/david2069/franklinwh-ha-notify/issues/13), built in 0.2.0).**
+A send can carry a priority, P0 (most urgent) to P4. With the bridge's pairings, the package then routes it by
+who's home, which rooms are occupied and each phone's Do Not Disturb (Focus), and an ask can escalate to the
+rooms' speakers and tablets while nobody answers.
+
+| Priority | Phone | Speakers / tablets |
+|---|---|---|
+| P0–P1 (critical) | always, even through DND/Focus | announce in occupied rooms; every room if unacknowledged |
+| P2 | skipped if DND/Focus on | announce only in an occupied room, only if someone is home |
+| P3–P4 | skipped if DND/Focus on, or away | never announced |
+
+Escalation, opt in per ask: phone → (no answer in N min) occupied room(s) → (another N min) every room. It stops
+on any answer and on expiry.
+
+How it is built:
+
+- **Off until configured.** `Notifier(..., routing=Router(pairings))` and `priority=` on `notify` / `ask` /
+  `ask_and_wait`. Without either, a send goes to exactly the targets given, so existing callers are unchanged.
+- **Library only; the bridges supply the pairings** (`Pairings`: `person.*` entities; `Phone(target, dnd,
+  person)`; `Room(name, sensors, targets)`). Room targets are the bridges' existing notify targets (speaker and
+  tablet devices); shaping text for speech is #12.
+- **Routing filters the targets given.** A bridge's own "Send to" and its rule that a question isn't sent to a
+  speaker still hold for the first send. A target in no pairing is sent as before. Escalation is what adds the
+  paired rooms, because the caller opted in to it.
+- **Unknown never suppresses P0–P1.** An unknown, unavailable or unreadable state (HA down, entity missing) sends
+  the phone and announces the room. Below P1, unknown DND or presence doesn't skip a phone (the phone is the
+  default channel, as before), but a P2 announcement needs a room known to be occupied and someone known to be
+  home: an announcement is the more intrusive channel, so it needs evidence.
+- **States are read live** over the REST API, at the send and again at each escalation step, from the HA instance
+  of each pairing's own target. Nothing is cached or subscribed.
+- **Every decision is recorded** as a `ROUTED` ledger row: each target, sent or skipped, with the reason;
+  one per escalation step, and one when escalation stops. The schema is unchanged (the decisions are in `detail`).
+- **Escalation lives in memory** on the notifier's event loop and stops on `close()`. It doesn't survive a
+  restart; the request itself still does with `Requests.persistent`.
 
 ## First buttons in the Direct Connect bridge
 
