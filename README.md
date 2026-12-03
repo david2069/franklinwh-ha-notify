@@ -27,7 +27,8 @@ The design, decisions and plan are in [docs/DESIGN.md](docs/DESIGN.md).
 A button's action id is `FWH_<VERB>_<request id>`, for example `FWH_YES_3f9c0a1b2c3d4e5f`.
 The request id is inside the action id because every Companion app echoes `action` back,
 while other data fields come back differently on iOS and Android. Buttons without the
-`FWH_` prefix (Snooze and the like, added by the phone) are ignored.
+`FWH_` prefix (Snooze and the like, added by the phone) are ignored. A link button
+(`Button.link`) is `{"action": "URI", ...}`: it opens a page and nothing comes back.
 
 A tap resolves as one of:
 - **accepted:** the bridge's handler runs;
@@ -80,6 +81,25 @@ answer = await n.ask_and_wait("ok_to_charge", targets, [Button(YES, "Yes"), Butt
 if answer.timed_out:
     ...                                      # the step's "if no reply" rule
 ```
+
+### Opening a page: link buttons and the tap target
+
+A link button opens a page instead of answering. A `url` on a send is where a tap on the
+notification itself goes; it is set as `data.url` (iOS) and `data.clickAction` (Android).
+Both are optional, and both go only to Companion targets (`notify.mobile_app_*`):
+
+```python
+page = "/app/fwh_dc#network/wifi"            # add-on through ingress; pip/container: the bridge's URL
+
+await n.notify("wifi_paused", targets, gateway="Home", url=page)
+req = await n.ask("wifi_paused", targets,
+                  [Button(YES, "Resume"), Button.link("Open Network", page)],
+                  ttl_s=900, gateway="Home", url=page)
+```
+
+`Button.link` renders as `{"action": "URI", "title": "Open Network", "uri": page}`. It isn't
+a verb a tap can answer. An ask still needs a button that answers if a reply is expected.
+`url` is a send option, so a template can't use a variable named `url`.
 
 ### Adding or removing an HA instance while running
 
