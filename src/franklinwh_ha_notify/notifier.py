@@ -55,13 +55,16 @@ class Notifier:
 
     async def notify(self, event: str, targets: list[Target], *, gateway: str | None = None,
                      priority: int | None = None, url: str | Mapping[str, str] | None = None,
-                     **values) -> SendResult:
-        """Send without buttons. With a ``priority`` and a router, only to the targets the
-        routing keeps (recorded as a ROUTED row)."""
+                     links: list[Button] | None = None, **values) -> SendResult:
+        """Send without answer buttons; ``links``: link buttons (:meth:`Button.link`) only.
+        With a ``priority`` and a router, only to the targets the routing keeps (recorded
+        as a ROUTED row)."""
+        if links and any(b.uri is None for b in links):
+            raise ValueError("notify takes link buttons only; ask for an answer")
         targets = await self._route(event, targets, gateway, priority)
         return await self._send(event, targets, gateway, None, values,
                                 empty="every target skipped by routing" if priority is not None
-                                and self.routing else "no targets", url=url)
+                                and self.routing else "no targets", url=url, links=links)
 
     async def ask(self, event: str, targets: list[Target], buttons: list[Button], *,
                   ttl_s: float, gateway: str | None = None, meta: dict | None = None,
@@ -178,7 +181,8 @@ class Notifier:
                 sent |= {t.key for t in r.targets}
 
     async def _send(self, event, targets, gateway, req: Request | None, values,
-                    empty: str = "no targets", url: str | Mapping[str, str] | None = None) -> SendResult:
+                    empty: str = "no targets", url: str | Mapping[str, str] | None = None,
+                    links: list[Button] | None = None) -> SendResult:
         title, message = self.templates.render(event, gateway=gateway or "", **values)
         if not self.enabled():
             await self.ledger.arecord("SKIPPED", event, gateway=gateway, title=title, message=message,
@@ -189,7 +193,7 @@ class Notifier:
                                       status=empty)
             return SendResult()
         res = await send(self.instances, targets, title, message,
-                         list(req.buttons) if req else None, req.id if req else None, url)
+                         list(req.buttons) if req else links, req.id if req else None, url)
         await self.ledger.arecord(
             "SENT" if res.delivered else "ERROR", event, gateway=gateway,
             request_id=req.id if req else None, status=res.summary, title=title,

@@ -97,3 +97,38 @@ def test_a_request_stored_before_instances_existed_still_loads():
                                              "uri": ADDON}]), 9e12, "{}"))
     db.commit()
     assert Requests.persistent(db).get(RID).buttons == (Button.link("Open", ADDON),)
+
+
+# --- link buttons on a plain notification (no answer buttons) ----------------------------
+
+def test_link_buttons_alone_render_without_a_request():
+    p = payload("T", "M", [Button.link("Open in Home Assistant", HA_PAGE)])
+    assert json.dumps(p) == (
+        '{"title": "T", "message": "M", "data": {"actions": ['
+        '{"action": "URI", "title": "Open in Home Assistant", "uri": "/energy"}]}}')
+    assert "data" not in payload("T", "M", [Button(YES, "Yes")])     # an answer needs a request
+    assert "data" not in payload("T", "M", [Button.link("Open", HA_PAGE)], with_buttons=False)
+
+
+async def test_notify_sends_its_links_per_instance(ledger):
+    from franklinwh_ha_notify import Event, Notifier, Templates
+    sent, inst = _two()
+    t = Templates()
+    t.register(Event("x", "T", "M"))
+    n = Notifier(inst, ledger, t)
+    await n.notify("x", [HERE, THERE, MAIL], url={"self": ADDON},
+                   links=[Button.link("Open Scheduler", ADDON, instances=["self"])])
+    got = _by_instance(sent)
+    assert got["self"]["data"] == {
+        "actions": [{"action": "URI", "title": "Open Scheduler", "uri": ADDON}],
+        "url": ADDON, "clickAction": ADDON}
+    assert "data" not in got["cabin"]
+    assert all("data" not in b for i, s, b in sent if s == "email_me")
+
+
+async def test_notify_refuses_an_answer_button_as_a_link(ledger):
+    import pytest
+    from franklinwh_ha_notify import Notifier, Templates
+    n = Notifier({}, ledger, Templates())
+    with pytest.raises(ValueError):
+        await n.notify("x", [HERE], links=[Button(YES, "Yes")])

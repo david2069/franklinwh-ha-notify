@@ -106,6 +106,9 @@ to the targets on that instance: `url` takes a mapping of instance id to page, a
 `Button.link` takes `instances`. A Companion target on any other instance gets neither;
 its other buttons are unchanged.
 
+A plain notification can carry link buttons too: `notify(..., links=[Button.link(...)])`.
+Only link buttons; a button that answers needs `ask`.
+
 ```python
 here = "home"                                 # the instance that hosts the add-on
 req = await n.ask("wifi_paused", targets,

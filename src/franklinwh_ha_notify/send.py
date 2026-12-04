@@ -4,7 +4,8 @@ The payload follows what works on both Companion apps: ``data.actions`` for butt
 nothing nested under ``data.push`` (FWHAI found nested push options break the iOS action
 category). Targets that can't show buttons get the text only.
 
-A link button is ``{"action": "URI", "title": ..., "uri": ...}``. A ``url`` is where a tap
+A link button is ``{"action": "URI", "title": ..., "uri": ...}``; link buttons alone (a
+notification nobody answers) need no request. A ``url`` is where a tap
 on the notification itself goes: ``data.url`` (iOS) and ``data.clickAction`` (Android).
 
 A page may exist on some HA instances only (an add-on's ``/app/<slug>``). ``url`` may then
@@ -26,7 +27,8 @@ def payload(title: str, message: str, buttons: list[Button] | None = None,
             request_id: str | None = None, with_buttons: bool = True,
             url: str | None = None) -> dict:
     p: dict = {"title": title, "message": message}
-    if buttons and request_id and with_buttons:
+    links_only = bool(buttons) and all(b.uri is not None for b in buttons)
+    if buttons and (request_id or links_only) and with_buttons:
         acts = []
         for b in buttons:
             if b.uri is not None:
@@ -36,7 +38,9 @@ def payload(title: str, message: str, buttons: list[Button] | None = None,
             if b.reply:
                 a["behavior"] = "textInput"
             acts.append(a)
-        p["data"] = {"actions": acts, "tag": f"fwh_{request_id}"}
+        p["data"] = {"actions": acts}
+        if request_id:
+            p["data"]["tag"] = f"fwh_{request_id}"
     if url and with_buttons:
         p.setdefault("data", {}).update(url=url, clickAction=url)
     return p
