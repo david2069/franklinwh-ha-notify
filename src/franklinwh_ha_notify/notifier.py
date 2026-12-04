@@ -9,13 +9,15 @@ With a :class:`~.routing.Router` (``routing=``), a send given a ``priority`` (P0
 routed by presence and Do Not Disturb, and an ask may escalate to the paired rooms. Without
 either, sends go to exactly the targets given.
 
-A ``url`` on a send is where a tap on the notification takes the Companion app.
+A ``url`` on a send is where a tap on the notification takes the Companion app: one page
+for every instance, or a mapping of instance id to page (an instance it doesn't name gets
+none).
 """
 from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 
 from .actions import Answer, Button, Outcome, Request, Requests
 from .ha import HAInstance
@@ -52,19 +54,22 @@ class Notifier:
         self._handlers[event] = handler
 
     async def notify(self, event: str, targets: list[Target], *, gateway: str | None = None,
-                     priority: int | None = None, url: str | None = None,
-                     **values) -> SendResult:
-        """Send without buttons. With a ``priority`` and a router, only to the targets the
-        routing keeps (recorded as a ROUTED row)."""
+                     priority: int | None = None, url: str | Mapping[str, str] | None = None,
+                     links: list[Button] | None = None, **values) -> SendResult:
+        """Send without answer buttons; ``links``: link buttons (:meth:`Button.link`) only.
+        With a ``priority`` and a router, only to the targets the routing keeps (recorded
+        as a ROUTED row)."""
+        if links and any(b.uri is None for b in links):
+            raise ValueError("notify takes link buttons only; ask for an answer")
         targets = await self._route(event, targets, gateway, priority)
         return await self._send(event, targets, gateway, None, values,
                                 empty="every target skipped by routing" if priority is not None
-                                and self.routing else "no targets", url=url)
+                                and self.routing else "no targets", url=url, links=links)
 
     async def ask(self, event: str, targets: list[Target], buttons: list[Button], *,
                   ttl_s: float, gateway: str | None = None, meta: dict | None = None,
                   priority: int | None = None, escalate: Escalation | None = None,
-                  url: str | None = None, **values) -> Request | None:
+                  url: str | Mapping[str, str] | None = None, **values) -> Request | None:
         """Send with buttons. None when nothing went out (switched off, no phone
         delivered), so the caller can apply its no-reply rule at once. A request no phone
         received is discarded, so :meth:`pending` doesn't list it.
@@ -94,7 +99,7 @@ class Notifier:
     async def ask_and_wait(self, event: str, targets: list[Target], buttons: list[Button], *,
                            timeout_s: float, gateway: str | None = None,
                            priority: int | None = None, escalate: Escalation | None = None,
-                           url: str | None = None, **values) -> Answer:
+                           url: str | Mapping[str, str] | None = None, **values) -> Answer:
         req = await self.ask(event, targets, buttons, ttl_s=timeout_s, gateway=gateway,
                              priority=priority, escalate=escalate, url=url, **values)
         if req is None:
@@ -141,7 +146,7 @@ class Notifier:
         return r.targets
 
     async def _escalate(self, event: str, req: Request, priority: int, esc: Escalation,
-                        sent: set[str], values: dict, url: str | None = None) -> None:
+                        sent: set[str], values: dict, url: str | Mapping[str, str] | None = None) -> None:
         """Phone, then occupied rooms, then every room, ``esc.after_s`` apart; stops on an
         answer or expiry. Occupancy is read again at each step."""
         def stop() -> str | None:
@@ -176,7 +181,8 @@ class Notifier:
                 sent |= {t.key for t in r.targets}
 
     async def _send(self, event, targets, gateway, req: Request | None, values,
-                    empty: str = "no targets", url: str | None = None) -> SendResult:
+                    empty: str = "no targets", url: str | Mapping[str, str] | None = None,
+                    links: list[Button] | None = None) -> SendResult:
         title, message = self.templates.render(event, gateway=gateway or "", **values)
         if not self.enabled():
             await self.ledger.arecord("SKIPPED", event, gateway=gateway, title=title, message=message,
@@ -187,7 +193,7 @@ class Notifier:
                                       status=empty)
             return SendResult()
         res = await send(self.instances, targets, title, message,
-                         list(req.buttons) if req else None, req.id if req else None, url)
+                         list(req.buttons) if req else links, req.id if req else None, url)
         await self.ledger.arecord(
             "SENT" if res.delivered else "ERROR", event, gateway=gateway,
             request_id=req.id if req else None, status=res.summary, title=title,

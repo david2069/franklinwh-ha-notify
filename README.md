@@ -101,6 +101,21 @@ req = await n.ask("wifi_paused", targets,
 a verb a tap can answer. An ask still needs a button that answers if a reply is expected.
 `url` is a send option, so a template can't use a variable named `url`.
 
+A page that exists on one HA instance only, such as an add-on's `/app/<slug>`, can be kept
+to the targets on that instance: `url` takes a mapping of instance id to page, and
+`Button.link` takes `instances`. A Companion target on any other instance gets neither;
+its other buttons are unchanged.
+
+A plain notification can carry link buttons too: `notify(..., links=[Button.link(...)])`.
+Only link buttons; a button that answers needs `ask`.
+
+```python
+here = "home"                                 # the instance that hosts the add-on
+req = await n.ask("wifi_paused", targets,
+                  [Button(YES, "Resume"), Button.link("Open Network", page, instances=[here])],
+                  ttl_s=900, gateway="Home", url={here: page})
+```
+
 ### Adding or removing an HA instance while running
 
 When the user adds, edits or removes an HA instance in the bridge's settings, tell the
