@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+### Added
+- **Link buttons and tap targets per HA instance.** A page may exist on one instance only
+  (an add-on's `/app/<slug>`). `url=` on `notify`, `ask`, `ask_and_wait` and `send` now
+  also takes a mapping of instance id to page; an instance it doesn't name gets no tap
+  target. `Button.link(title, uri, instances=[...])` goes only to Companion targets on
+  those instances; without `instances` it goes to every one, as before. Escalation keeps
+  both rules. A plain `url` and an unlimited link button render byte for byte as in 0.3.0.
+  A request stored by 0.3.0 still loads; one stored by 0.4.0 with a limited link button
+  doesn't load in 0.3.0.
+
+### Docs
+- README: keeping a page to one instance, with an example.
+
 ## [0.3.0] — 2026-12-04
 
 ### Added

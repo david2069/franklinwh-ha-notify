@@ -23,7 +23,7 @@ import secrets
 import sqlite3
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -54,11 +54,21 @@ class Button:
     title: str
     reply: bool = False     # a text-reply button (behavior: textInput)
     uri: str | None = None  # a link button: opens this page, no answer comes back
+    instances: tuple[str, ...] | None = None    # a link button only on these HA instances
+
+    def __post_init__(self):
+        if self.instances is not None:      # a list from JSON (a restored request)
+            object.__setattr__(self, "instances", tuple(self.instances))
 
     @classmethod
-    def link(cls, title: str, uri: str) -> "Button":
-        """A button that opens ``uri`` on the phone (Companion ``action: URI``)."""
-        return cls("", title, uri=uri)
+    def link(cls, title: str, uri: str,
+             instances: "Iterable[str] | None" = None) -> "Button":
+        """A button that opens ``uri`` on the phone (Companion ``action: URI``).
+
+        ``instances``: the HA instance ids whose targets get it (a page that exists on
+        those instances only, such as an add-on's ``/app/<slug>``). None: every target."""
+        return cls("", title, uri=uri,
+                   instances=None if instances is None else tuple(instances))
 
 
 @dataclass
