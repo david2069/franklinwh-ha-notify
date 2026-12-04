@@ -3,6 +3,9 @@
 The payload follows what works on both Companion apps: ``data.actions`` for buttons and
 nothing nested under ``data.push`` (FWHAI found nested push options break the iOS action
 category). Targets that can't show buttons get the text only.
+
+A link button is ``{"action": "URI", "title": ..., "uri": ...}``. A ``url`` is where a tap
+on the notification itself goes: ``data.url`` (iOS) and ``data.clickAction`` (Android).
 """
 from __future__ import annotations
 
@@ -15,16 +18,22 @@ from .targets import Target
 
 
 def payload(title: str, message: str, buttons: list[Button] | None = None,
-            request_id: str | None = None, with_buttons: bool = True) -> dict:
+            request_id: str | None = None, with_buttons: bool = True,
+            url: str | None = None) -> dict:
     p: dict = {"title": title, "message": message}
     if buttons and request_id and with_buttons:
         acts = []
         for b in buttons:
+            if b.uri is not None:
+                acts.append({"action": "URI", "title": b.title, "uri": b.uri})
+                continue
             a = {"action": action_id(b.verb, request_id), "title": b.title}
             if b.reply:
                 a["behavior"] = "textInput"
             acts.append(a)
         p["data"] = {"actions": acts, "tag": f"fwh_{request_id}"}
+    if url and with_buttons:
+        p.setdefault("data", {}).update(url=url, clickAction=url)
     return p
 
 
@@ -67,7 +76,7 @@ async def _one(ha: HAInstance, t: Target, body: dict) -> Delivery:
 
 async def send(instances: dict[str, HAInstance], targets: list[Target], title: str,
                message: str, buttons: list[Button] | None = None,
-               request_id: str | None = None) -> SendResult:
+               request_id: str | None = None, url: str | None = None) -> SendResult:
     jobs = []
     res = SendResult()
     for t in targets:
@@ -75,6 +84,6 @@ async def send(instances: dict[str, HAInstance], targets: list[Target], title: s
         if ha is None:
             res.deliveries.append(Delivery(t.key, False, "unknown HA instance"))
             continue
-        jobs.append(_one(ha, t, payload(title, message, buttons, request_id, t.buttons)))
+        jobs.append(_one(ha, t, payload(title, message, buttons, request_id, t.buttons, url)))
     res.deliveries.extend(await asyncio.gather(*jobs))
     return res

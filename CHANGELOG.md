@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+### Added
+- **Link buttons and a tap target: open a page from a notification (#15).**
+  `Button.link(title, uri)` renders as `{"action": "URI", "title": ..., "uri": ...}` in
+  `data.actions`; it opens the page and no answer comes back (it isn't one of the request's
+  verbs). `url=` on `notify`, `ask` and `ask_and_wait` (and `payload` / `send`) sets
+  `data.url` (iOS) and `data.clickAction` (Android), so a tap on the notification opens
+  that page; escalation sends the same `url`. Both go only to Companion targets. Payloads
+  without them are unchanged, byte for byte.
+
+### Docs
+- README: opening a page, with an example.
+
 ## [0.2.0] — 2026-12-02
 
 ### Added

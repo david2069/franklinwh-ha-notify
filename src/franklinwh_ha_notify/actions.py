@@ -4,7 +4,8 @@ A button's action id is ``FWH_<VERB>_<request id>``. Putting the request id in t
 action id itself is what makes this platform agnostic: the Companion app on every
 platform echoes ``action`` back in ``mobile_app_notification_action``, while extra
 data fields come back differently on iOS and Android. Actions without the ``FWH_``
-prefix (Snooze and the like, added by the phone) are not ours and are ignored.
+prefix (Snooze and the like, added by the phone) are not ours and are ignored. A link
+button (:meth:`Button.link`) opens a page on the phone and sends nothing back.
 
 A request is single use and expires. A tap is resolved against it:
 unknown (never issued, or lost in a restart), expired, used, not-allowed (a verb the
@@ -52,6 +53,12 @@ class Button:
     verb: str
     title: str
     reply: bool = False     # a text-reply button (behavior: textInput)
+    uri: str | None = None  # a link button: opens this page, no answer comes back
+
+    @classmethod
+    def link(cls, title: str, uri: str) -> "Button":
+        """A button that opens ``uri`` on the phone (Companion ``action: URI``)."""
+        return cls("", title, uri=uri)
 
 
 @dataclass
@@ -78,7 +85,7 @@ class Request:
 
     @property
     def verbs(self) -> set[str]:
-        return {b.verb for b in self.buttons}
+        return {b.verb for b in self.buttons if b.uri is None}
 
 
 @dataclass(frozen=True)
