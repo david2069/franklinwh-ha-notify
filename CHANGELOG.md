@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.3.0] — 2026-12-04
+
 ### Added
 - **Link buttons and a tap target: open a page from a notification (#15).**
   `Button.link(title, uri)` renders as `{"action": "URI", "title": ..., "uri": ...}` in
