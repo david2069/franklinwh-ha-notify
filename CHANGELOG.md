@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.4.0] — 2026-12-04
+
 ### Added
 - **Link buttons and tap targets per HA instance.** A page may exist on one instance only
   (an add-on's `/app/<slug>`). `url=` on `notify`, `ask`, `ask_and_wait` and `send` now
